@@ -1,0 +1,125 @@
+name: Kindred Reign Perks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+  pages: read
+concurrency:
+  group: kindred-perks
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Install image renderer
+        run: python -m pip install 'Pillow==11.3.0'
+      - name: Generate public perks image
+        env:
+          TORN_API_KEY: ${{ secrets.TORN_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os, json, urllib.request
+          from datetime import datetime, timezone
+          from PIL import Image, ImageDraw, ImageFont
+          from pathlib import Path
+
+          key = os.environ.get('TORN_API_KEY')
+          if not key:
+              raise SystemExit('Missing TORN_API_KEY repository secret.')
+          request = urllib.request.Request(
+              'https://api.torn.com/v2/faction/upgrades',
+              headers={'Authorization': 'ApiKey ' + key, 'Accept': 'application/json'})
+          try:
+              with urllib.request.urlopen(request, timeout=25) as response:
+                  data = json.load(response)
+          except Exception:
+              raise SystemExit('Torn API request failed; prior published image left unchanged.')
+          if 'error' in data:
+              raise SystemExit('Torn API returned an error; check key permissions.')
+          branches = data.get('upgrades', {}).get('peace')
+          if not isinstance(branches, list):
+              raise SystemExit('Unexpected peace upgrade response; not publishing.')
+          groups = []
+          for branch in branches:
+              abilities = []
+              for upgrade in branch.get('upgrades', []):
+                  if not upgrade.get('level', 0):
+                      continue
+                  ability = ' '.join(str(upgrade.get('ability') or '').split())
+                  if not ability:
+                      ability = f"{upgrade.get('name', 'Upgrade')} — level {upgrade['level']}"
+                  if ability not in abilities:
+                      abilities.append(ability)
+              if abilities:
+                  groups.append((str(branch.get('name') or 'Upgrades'), abilities))
+          if not groups:
+              raise SystemExit('No peace specialization perks returned; check before publishing.')
+
+          # Only the peace specialization names and benefits are published.
+          # No war setup, costs, raw API response, member data or key.
+          W = 900
+          bg, gold, cream, muted, red = '#171316', '#d6ba83', '#f2e9df', '#c2b4b4', '#71333a'
+          fontdir = '/usr/share/fonts/truetype/dejavu/'
+          def font(name, size):
+              return ImageFont.truetype(fontdir + name + '.ttf', size)
+          title = font('DejaVuSerif-Bold', 45)
+          heading = font('DejaVuSans-Bold', 30)
+          body = font('DejaVuSans', 27)
+          small = font('DejaVuSans', 21)
+          def wrap(text, f, max_width):
+              lines, line = [], ''
+              for word in text.split():
+                  candidate = (line + ' ' + word).strip()
+                  if line and f.getlength(candidate) > max_width:
+                      lines.append(line)
+                      line = word
+                  else:
+                      line = candidate
+              if line:
+                  lines.append(line)
+              return lines
+          rows = [(name, [wrap(a, body, W - 140) for a in abilities]) for name, abilities in groups]
+          height = 240 + sum(58 + sum(38 * len(lines) + 12 for lines in items) for _, items in rows)
+          im = Image.new('RGB', (W, height), bg)
+          d = ImageDraw.Draw(im)
+          d.rectangle((9, 9, W-10, height-10), outline=red, width=3)
+          d.rectangle((19, 19, W-20, height-20), outline=gold, width=1)
+          d.text((W/2, 46), 'KINDRED REIGN', font=title, fill=gold, anchor='mt')
+          d.text((W/2, 108), 'FACTION PERKS  |  PEACE SETUP', font=small, fill=cream, anchor='mt')
+          d.line((50, 150, W-50, 150), fill=red, width=3)
+          y = 172
+          for name, items in rows:
+              d.text((58, y), name.upper(), font=heading, fill=gold, anchor='lt')
+              y += 44
+              for lines in items:
+                  d.ellipse((61, y+9, 70, y+18), fill=red)
+                  for line in lines:
+                      d.text((86, y), line, font=body, fill=cream, anchor='lt')
+                      y += 38
+                  y += 12
+              y += 14
+          stamp = datetime.now(timezone.utc).strftime('%d %b %Y · %H:%M TCT')
+          d.line((50, height-64, W-50, height-64), fill=red, width=2)
+          d.text((W/2, height-45), 'Updated ' + stamp, font=small, fill=muted, anchor='mt')
+          Path('public').mkdir(exist_ok=True)
+          im.save('public/perks.png', optimize=True)
+          Path('public/index.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kindred Reign Perks</title><body style="background:#171316;text-align:center"><img src="perks.png" alt="Kindred Reign faction perks" style="max-width:100%;height:auto"></body></html>', encoding='utf-8')
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
