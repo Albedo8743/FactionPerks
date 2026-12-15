@@ -21,24 +21,43 @@ jobs:
           TORN_API_KEY: ${{ secrets.TORN_API_KEY }}
         run: |
           python - <<'PY'
-          import os, json, urllib.request
+          import os, json, urllib.request, urllib.error
           from datetime import datetime, timezone
           from PIL import Image, ImageDraw, ImageFont
           from pathlib import Path
 
-          key = os.environ.get('TORN_API_KEY')
+          key = os.environ.get('TORN_API_KEY', '').strip()
           if not key:
               raise SystemExit('Missing TORN_API_KEY repository secret.')
           request = urllib.request.Request(
-              'https://api.torn.com/v2/faction/upgrades',
-              headers={'Authorization': 'ApiKey ' + key, 'Accept': 'application/json'})
+              'https://api.torn.com/v2/faction/upgrades?comment=KindredReignPerks',
+              headers={'Authorization': 'ApiKey ' + key, 'Accept': 'application/json',
+                       'User-Agent': 'KindredReignPerks/1.1 (GitHub Actions)'})
+          def api_error(payload):
+              if not isinstance(payload, dict) or 'error' not in payload:
+                  return None
+              error = payload['error']
+              code = error.get('code') if isinstance(error, dict) else None
+              return str(code) if type(code) is int else 'unknown'
           try:
               with urllib.request.urlopen(request, timeout=25) as response:
                   data = json.load(response)
-          except Exception:
-              raise SystemExit('Torn API request failed; prior published image left unchanged.')
-          if 'error' in data:
-              raise SystemExit('Torn API returned an error; check key permissions.')
+          except urllib.error.HTTPError as exc:
+              try:
+                  code = api_error(json.load(exc))
+              except (ValueError, OSError):
+                  code = None
+              detail = f'; Torn API error code {code}' if code is not None else '; no Torn JSON error code'
+              raise SystemExit(f'Torn HTTP {exc.code}{detail}. Previous image unchanged.')
+          except urllib.error.URLError as exc:
+              raise SystemExit(f'Torn connection failed ({type(exc.reason).__name__}). Previous image unchanged.')
+          except (TimeoutError, ValueError) as exc:
+              raise SystemExit(f'Torn response failed ({type(exc).__name__}). Previous image unchanged.')
+          code = api_error(data)
+          if code is not None:
+              raise SystemExit(f'Torn API error code {code}. Previous image unchanged.')
+          if not isinstance(data, dict):
+              raise SystemExit('Unexpected Torn API response; not publishing.')
           branches = data.get('upgrades', {}).get('peace')
           if not isinstance(branches, list):
               raise SystemExit('Unexpected peace upgrade response; not publishing.')
